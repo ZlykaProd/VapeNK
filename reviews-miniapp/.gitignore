@@ -1,0 +1,9 @@
+.env
+*.db
+*.db-*
+*.sqlite*
+__pycache__/
+*.pyc
+.venv/
+cloudflared
+cloudflared.exe
