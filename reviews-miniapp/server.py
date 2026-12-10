@@ -14,10 +14,10 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 BASE = Path(__file__).resolve().parent
-DB_PATH = Path(os.getenv("DB_PATH", str(BASE / "reviews.db")))
+DB_PATH = (BASE / os.getenv("DB_PATH", "reviews.db")).resolve()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 PORT = int(os.getenv("PORT", "8080"))
-REQUIRE_TELEGRAM = os.getenv("REQUIRE_TELEGRAM", "1") != "0"
+REQUIRE_TELEGRAM = True
 logger = logging.getLogger("reviews-web")
 requests_by_user = defaultdict(deque)
 
@@ -45,7 +45,7 @@ def telegram_identity(raw):
         user = json.loads(data.get("user", "{}"))
         user_id = user.get("id")
         return str(user_id) if isinstance(user_id, int) and user_id > 0 else None
-    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -68,15 +68,17 @@ async def protections(request, handler):
             for k, v in list(requests_by_user.items()):
                 if not v or v[-1] < now - 60:
                     requests_by_user.pop(k, None)
-    response = await handler(request)
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        response = exc
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self' https://telegram.org; "
         "style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     )
     return response
 
@@ -84,11 +86,11 @@ async def protections(request, handler):
 async def reviews(request):
     def query():
         if not DB_PATH.exists():
-            return []
-        with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5) as conn:
+            raise sqlite3.OperationalError("Database missing")
+        with sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=5) as conn:
             rows = conn.execute(
                 "SELECT id, seller, username, stars, info, price, date "
-                "FROM reviews ORDER BY id DESC LIMIT 500"
+                "FROM reviews ORDER BY id DESC"
             ).fetchall()
         return [
             dict(id=rid, seller=s, username=u, stars=stars, info=info, price=price, date=date)
