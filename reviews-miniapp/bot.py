@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from pathlib import Path
 import sqlite3
 from datetime import datetime
 
@@ -15,7 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 # ================== НАСТРОЙКИ ==================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMINS = {"yazlyka", "miii69_54"}  # username без @, в нижнем регистре
-DB_PATH = os.getenv("DB_PATH", "reviews.db")
+DB_PATH = str((Path(__file__).resolve().parent / os.getenv("DB_PATH", "reviews.db")).resolve())
 MINIAPP_URL = os.getenv("MINIAPP_URL", "").strip()
 # ================================================
 
@@ -34,7 +35,9 @@ dp = Dispatcher(storage=MemoryStorage())
 
 # ================== БАЗА ДАННЫХ ==================
 def db_connect():
-    return sqlite3.connect(DB_PATH, timeout=10)
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.execute("PRAGMA busy_timeout=10000")
+    return con
 
 
 def db_init():
