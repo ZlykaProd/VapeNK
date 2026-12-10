@@ -10,14 +10,15 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import Message, CallbackQuery, WebAppInfo
+from aiogram.types import Message, CallbackQuery, BotCommand, MenuButtonCommands
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.exceptions import TelegramBadRequest
 
 # ================== НАСТРОЙКИ ==================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMINS = {"yazlyka", "miii69_54"}  # username без @, в нижнем регистре
 DB_PATH = str((Path(__file__).resolve().parent / os.getenv("DB_PATH", "reviews.db")).resolve())
-MINIAPP_URL = os.getenv("MINIAPP_URL", "").strip()
+
 # ================================================
 
 logging.basicConfig(
@@ -35,6 +36,7 @@ dp = Dispatcher(storage=MemoryStorage())
 
 # ================== БАЗА ДАННЫХ ==================
 def db_connect():
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH, timeout=10)
     con.execute("PRAGMA busy_timeout=10000")
     return con
@@ -176,13 +178,13 @@ class AddUser(StatesGroup):
 # ================== КЛАВИАТУРЫ ==================
 def main_menu(admin_user=False):
     kb = InlineKeyboardBuilder()
-    kb.button(text="✍️  Оставить отзыв", callback_data="leave")
-    kb.button(text="📋  Смотреть отзывы", callback_data="view")
-    if MINIAPP_URL.startswith("https://"):
-        kb.button(text="🌐  Веб-версия отзывов", web_app=WebAppInfo(url=MINIAPP_URL))
+    kb.button(text="✍️  Написать отзыв", callback_data="leave")
+    kb.button(text="📖  Лента отзывов", callback_data="view")
+    kb.button(text="📊  Статистика", callback_data="stats")
+    kb.button(text="ℹ️  Помощь", callback_data="help")
     if admin_user:
         kb.button(text="⚙️  Панель администратора", callback_data="admin")
-    kb.adjust(1)
+    kb.adjust(1, 1, 2, 1)
     return kb.as_markup()
 
 
@@ -273,7 +275,7 @@ def fmt_reviews(rows, with_price=True):
     for _, username, stars, info, price, date in rows:
         text = (
             f"👤 @{username}\n"
-            f"⭐ {'⭐' * stars} ({stars}/5)\n"
+            f"{'★' * stars}{'☆' * (5-stars)}  {stars}/5\n"
             f"📦 {info}\n"
         )
         if with_price and price:
@@ -281,14 +283,14 @@ def fmt_reviews(rows, with_price=True):
         text += f"🕐 {date}"
         output.append(text)
 
-    return "\n\n➖➖➖➖➖\n\n".join(output)
+    return "\n\n────────────\n\n".join(output)
 
 
 async def safe_edit(message: Message, text: str, reply_markup=None):
     """Изменяет сообщение; если текст тот же, не роняет обработчик."""
     try:
         await message.edit_text(text, reply_markup=reply_markup)
-    except Exception as exc:
+    except TelegramBadRequest as exc:
         # Telegram выдаёт ошибку, если текст и клавиатура не изменились.
         if "message is not modified" not in str(exc).lower():
             raise
@@ -333,16 +335,53 @@ async def show_reviews_page(
 
 
 # ================== ОСНОВНЫЕ ХЕНДЛЕРЫ ==================
+def dashboard(username):
+    with db_connect() as con:
+        count, avg = con.execute("SELECT COUNT(*), AVG(stars) FROM reviews").fetchone()
+    rating = f"{avg:.1f}/5" if avg is not None else "—"
+    access = "Доступно" if is_allowed(username) else "По приглашению"
+    return (
+        "V A P E Z L  /  ОТЗЫВЫ\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"★  Средняя оценка: {rating}\n"
+        f"▤  Всего отзывов: {count}\n"
+        f"◉  Написание отзыва: {access}\n\n"
+        "Выбери раздел ниже."
+    )
+
+
 @dp.message(CommandStart())
 async def cmd_start(msg: Message, state: FSMContext):
     await state.clear()
-    await msg.answer(
-        "👋 Добро пожаловать в VapeZL!\n\n"
-        "⭐ Здесь ты можешь оставить отзыв "
-        "или ознакомиться с отзывами других пользователей.\n\n"
-        "👇 Выбери нужное действие:",
-        reply_markup=main_menu(is_admin(msg.from_user.username)),
-    )
+    await msg.answer(dashboard(msg.from_user.username),
+                     reply_markup=main_menu(is_admin(msg.from_user.username)))
+
+
+@dp.callback_query(F.data == "stats")
+async def stats(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    with db_connect() as con:
+        rows = con.execute("SELECT stars, COUNT(*) FROM reviews GROUP BY stars").fetchall()
+    counts = dict(rows)
+    total = sum(counts.values())
+    lines = ["📊 Статистика отзывов", "", f"Всего: {total}", ""]
+    for star in range(5, 0, -1):
+        n = counts.get(star, 0)
+        filled = round(10*n/total) if total else 0
+        lines.append(f"{star} ★  {'■'*filled}{'□'*(10-filled)}  {n}")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="↩ Главное меню", callback_data="back_main")
+    await safe_edit(cb.message, "\n".join(lines), kb.as_markup())
+    await cb.answer()
+
+
+@dp.callback_query(F.data == "help")
+async def help_menu(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    kb = InlineKeyboardBuilder()
+    kb.button(text="↩ Главное меню", callback_data="back_main")
+    await safe_edit(cb.message, "ℹ️ Помощь\n\nОтзывы доступны всем. Для публикации требуется разрешение администратора.\n\n/start — главное меню\n/cancel — отмена действия", kb.as_markup())
+    await cb.answer()
 
 
 @dp.message(Command("cancel"))
@@ -359,7 +398,7 @@ async def back_main(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await safe_edit(
         cb.message,
-        "👋 Главное меню VapeZL:\n\nВыбери нужное действие:",
+        dashboard(cb.from_user.username),
         reply_markup=main_menu(is_admin(cb.from_user.username)),
     )
     await cb.answer()
@@ -722,6 +761,8 @@ async def main():
     db_init()
     logger.info("VapeZL запускается...")
     try:
+        await bot.set_my_commands([BotCommand(command="start", description="Главное меню"), BotCommand(command="cancel", description="Отмена действия")])
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
         await dp.start_polling(bot)
     finally:
         await bot.session.close()
